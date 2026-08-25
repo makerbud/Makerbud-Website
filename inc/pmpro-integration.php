@@ -12,11 +12,21 @@ if (!defined('ABSPATH')) {
 }
 
 /**
- * Redirect membership checkout to preserve language
+ * Redirect membership checkout to preserve language and tracking params
  */
 function makerbud_pmpro_checkout_url($url, $level_id) {
     $current_lang = makerbud_determine_language();
-    return add_query_arg('lang', $current_lang, $url);
+    $url = add_query_arg('lang', $current_lang, $url);
+
+    // Preserve UTM / referral parameters from the landing page
+    $utm_params = array('utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'ref');
+    foreach ($utm_params as $param) {
+        if (!empty($_GET[$param])) {
+            $url = add_query_arg($param, sanitize_text_field($_GET[$param]), $url);
+        }
+    }
+
+    return $url;
 }
 add_filter('pmpro_checkout_url', 'makerbud_pmpro_checkout_url', 10, 2);
 
@@ -54,13 +64,20 @@ function makerbud_remove_unwanted_logo_from_content($content) {
 add_filter('the_content', 'makerbud_remove_unwanted_logo_from_content', 10, 1);
 
 /**
- * Add language to PMPro checkout form
+ * Add language and UTM/referral tracking to PMPro checkout form
  */
 function makerbud_pmpro_checkout_after_form() {
     $current_lang = makerbud_determine_language();
     ?>
     <input type="hidden" name="lang" value="<?php echo esc_attr($current_lang); ?>">
     <?php
+    $utm_params = array('utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'ref');
+    foreach ($utm_params as $param) {
+        $value = !empty($_GET[$param]) ? sanitize_text_field($_GET[$param]) : '';
+        if ($value !== '') {
+            echo '<input type="hidden" name="' . esc_attr($param) . '" value="' . esc_attr($value) . '">' . "\n";
+        }
+    }
 }
 add_action('pmpro_checkout_after_form', 'makerbud_pmpro_checkout_after_form');
 
@@ -759,3 +776,172 @@ add_filter('pmpro_account_membership_section_header', 'makerbud_pmpro_translate_
 add_filter('pmpro_account_membership_action', 'makerbud_pmpro_translate_account_text');
 add_filter('pmpro_account_orders_header', 'makerbud_pmpro_translate_account_text');
 add_filter('pmpro_account_order_status', 'makerbud_pmpro_translate_account_text');
+
+/**
+ * Checkout field simplification
+ * - Remove duplicate confirm email / confirm password
+ * - Keep first and last name (explicit business requirement)
+ * - Hide the honeypot field accessibly
+ */
+add_filter('pmpro_checkout_confirm_email', '__return_false');
+add_filter('pmpro_checkout_confirm_password', '__return_false');
+
+/**
+ * Checkout trust message before submit
+ */
+function makerbud_checkout_trust_message() {
+    // Output the name fields in the same guaranteed hook as the trust message
+    makerbud_checkout_name_fields();
+
+    $lang = makerbud_determine_language();
+
+    $level = null;
+    if (!empty($_REQUEST['level']) && function_exists('pmpro_getLevel')) {
+        $level = pmpro_getLevel(intval($_REQUEST['level']));
+    }
+
+    $has_free_trial = $level && floatval($level->trial_amount) == 0 && !empty($level->trial_limit);
+
+    if ($has_free_trial) {
+        $message = ($lang === 'es')
+            ? 'No se te cobrará hoy. Tu prueba gratuita comienza ahora; podés cancelar cuando quieras antes de la renovación.'
+            : 'You will not be charged today. Your free trial starts now; cancel anytime before renewal.';
+    } else {
+        $message = ($lang === 'es')
+            ? 'Proceso seguro. Cancelá tu membresía en cualquier momento desde tu cuenta.'
+            : 'Secure checkout. Cancel your membership anytime from your account.';
+    }
+    ?>
+    <div class="makerbud-checkout-trust" role="note" aria-label="<?php echo $lang === 'es' ? 'Información de pago' : 'Billing information'; ?>">
+        <i class="fas fa-shield-alt" style="color:#22c55e;margin-right:6px;"></i>
+        <?php echo esc_html($message); ?>
+    </div>
+    <?php
+}
+add_action('pmpro_checkout_before_submit_button', 'makerbud_checkout_trust_message');
+
+/**
+ * Checkout-specific CSS: hide honeypot, mobile sizing, trust message style
+ */
+function makerbud_checkout_inline_styles() {
+    if (!function_exists('is_page') || !is_page('membership-checkout')) {
+        return;
+    }
+
+    $css = '
+        .pmpro_honeypot, .pmpro_checkout-field-honeypot, #pmpro_form .pmpro_honeypot {
+            position: absolute !important;
+            left: -9999px !important;
+            top: 0 !important;
+            width: 1px !important;
+            height: 1px !important;
+            overflow: hidden !important;
+            clip: rect(0,0,0,0) !important;
+            border: 0 !important;
+            padding: 0 !important;
+            margin: 0 !important;
+        }
+        .makerbud-checkout-name-fields { margin: 16px 0; }
+        .makerbud-checkout-name-fields h3 { margin-bottom: 12px; font-size: 1rem; color: #2d3561; }
+        .makerbud-name-fields-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+        .makerbud-name-field label { display: block; margin-bottom: 6px; font-weight: 600; font-size: 0.9rem; color: #2d3561; }
+        .makerbud-name-field input { width: 100%; padding: 13px 15px; border: 1.5px solid #cfd8fd; border-radius: 12px; font-size: 16px; background: #f8f9ff; min-height: 48px; box-sizing: border-box; }
+        .makerbud-name-field input:focus { background: #fff; outline: none; border-color: #667eea; box-shadow: 0 0 0 3px rgba(102,126,234,.18); }
+        .makerbud-required { color: #ef4444; }
+        .makerbud-checkout-trust {
+            background: #f0f4ff;
+            border: 1px solid #c8d2ff;
+            border-radius: 12px;
+            padding: 14px 16px;
+            margin: 16px 0;
+            font-size: 0.9rem;
+            color: #2d3561;
+            text-align: center;
+        }
+        .pmpro_checkout-fields input,
+        .pmpro_checkout-fields select,
+        #pmpro_submit_span .pmpro_btn,
+        #pmpro_submit_span .pmpro_btn-submit {
+            width: 100%;
+            min-height: 48px;
+            font-size: 16px;
+        }
+        @media (max-width: 640px) {
+            .pmpro_checkout .pmpro_card,
+            .pmpro_login_wrap,
+            #pmpro_form {
+                padding: 12px !important;
+            }
+            .pmpro_checkout h3 {
+                font-size: 1.1rem;
+            }
+            .pmpro_checkout-fields input,
+            .pmpro_checkout-fields select,
+            #pmpro_submit_span .pmpro_btn,
+            #pmpro_submit_span .pmpro_btn-submit {
+                min-height: 48px;
+                font-size: 16px;
+            }
+            .makerbud-name-fields-row {
+                grid-template-columns: 1fr;
+            }
+        }
+    ';
+
+    wp_add_inline_style('makerbud-design-v2', $css);
+}
+add_action('wp_enqueue_scripts', 'makerbud_checkout_inline_styles', 20);
+
+/**
+ * Add first/last name fields to the checkout form
+ * Hooked before the trust message and submit button
+ */
+function makerbud_checkout_name_fields() {
+    static $rendered = false;
+    if ($rendered) {
+        return;
+    }
+    $rendered = true;
+
+    $lang = makerbud_determine_language();
+    $first = isset($_REQUEST['first_name']) ? sanitize_text_field($_REQUEST['first_name']) : '';
+    $last  = isset($_REQUEST['last_name'])  ? sanitize_text_field($_REQUEST['last_name'])  : '';
+
+    $first_label = $lang === 'es' ? 'Nombre'      : 'First Name';
+    $last_label  = $lang === 'es' ? 'Apellido'    : 'Last Name';
+    $heading     = $lang === 'es' ? 'Tus datos'   : 'Your details';
+    ?>
+    <div class="makerbud-checkout-name-fields" aria-label="<?php echo esc_attr($heading); ?>">
+        <h3><?php echo esc_html($heading); ?></h3>
+        <div class="makerbud-name-fields-row">
+            <div class="makerbud-name-field">
+                <label for="makerbud_first_name">
+                    <?php echo esc_html($first_label); ?> <span class="makerbud-required" aria-hidden="true">*</span>
+                </label>
+                <input type="text" id="makerbud_first_name" name="first_name" value="<?php echo esc_attr($first); ?>" required autocomplete="given-name" minlength="1">
+            </div>
+            <div class="makerbud-name-field">
+                <label for="makerbud_last_name">
+                    <?php echo esc_html($last_label); ?> <span class="makerbud-required" aria-hidden="true">*</span>
+                </label>
+                <input type="text" id="makerbud_last_name" name="last_name" value="<?php echo esc_attr($last); ?>" required autocomplete="family-name" minlength="1">
+            </div>
+        </div>
+    </div>
+    <?php
+}
+// Called from makerbud_checkout_trust_message() so it renders in a guaranteed hook.
+
+/**
+ * Persist checkout first/last name to WordPress user meta
+ * so it can be synced to the MakerBud app database.
+ */
+function makerbud_save_checkout_name($user_id, $order) {
+    if (!empty($_REQUEST['first_name'])) {
+        update_user_meta($user_id, 'first_name', sanitize_text_field($_REQUEST['first_name']));
+    }
+    if (!empty($_REQUEST['last_name'])) {
+        update_user_meta($user_id, 'last_name', sanitize_text_field($_REQUEST['last_name']));
+    }
+}
+add_action('pmpro_after_checkout', 'makerbud_save_checkout_name', 10, 2);
